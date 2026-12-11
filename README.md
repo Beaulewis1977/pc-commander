@@ -105,3 +105,24 @@ The pinned Desktop Commander dependency tree still has reported npm advisories i
 - To check the shell, ask it to run `Write-Output 'pc-mcp-shell-ok'` in PowerShell. Approve the exact command when the local Windows prompt appears.
 - Run the regression suite from the project directory using `uv run --locked python -X utf8 -m unittest -v`. It uses temporary fixtures and simulates local approvals. PDF rendering uses Chrome.
 - The ZIP can be shared or published to GitHub. Each person runs setup on their own PC and creates their own keys, connectors, and tunnels. Ship only the source files. Keep `.venv`, `node_modules`, `private`, and `shared` out of source control.
+
+---
+
+## Author and support
+
+**Designed and built by Beau Lewis**
+📧 [BLewisxx@gmail.com](mailto:BLewisxx@gmail.com)
+
+If PC Commander helps you and you'd like to support more projects like this, any contribution is
+hugely appreciated. Your support goes directly toward building more tools that help real people.
+
+<p align="left">
+  <a href="https://venmo.com/u/beauintulsa"><img src="https://img.shields.io/badge/Venmo-%40beauintulsa-3D95CE?logo=venmo&logoColor=white&style=for-the-badge" alt="Venmo @beauintulsa" /></a>
+  &nbsp;
+  <a href="https://ko-fi.com/beaulewis"><img src="https://img.shields.io/badge/Ko--fi-%2Fbeaulewis-FF5E5B?logo=ko-fi&logoColor=white&style=for-the-badge" alt="Ko-fi /beaulewis" /></a>
+</p>
+
+- **Venmo** [@beauintulsa](https://venmo.com/u/beauintulsa)
+- **Ko-fi** [ko-fi.com/beaulewis](https://ko-fi.com/beaulewis)
+
+Thank you for checking out PC Commander. 💚
