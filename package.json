@@ -1,0 +1,7 @@
+{
+  "name": "pc-mcp-bridge-desktop-tools",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=22.12.0" },
+  "dependencies": { "@wonderwhy-er/desktop-commander": "0.3.6" }
+}

@@ -1,0 +1,16 @@
+[project]
+name = "pc-mcp-bridge"
+version = "1.0.0"
+description = "Personal Windows file and PowerShell MCP bridge"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastmcp-slim[server]==4.2.8",
+    "pyperclip==1.11.0",
+    "pywin32==312; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = ["fastmcp-slim[client]==4.2.8"]
+
+[tool.uv]
+package = false
