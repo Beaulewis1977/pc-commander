@@ -107,6 +107,7 @@ For urgent disconnection use `.\Manage.ps1 emergency`. It can interrupt active w
 
 ## Security and troubleshooting
 
+- **Dependency warning** — on December 14, 2026, `npm.cmd audit --omit=dev` reported four high and six moderate findings, including affected parent packages in the pinned Desktop Commander tree. See the advisories for [glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g), [unzipper](https://github.com/advisories/GHSA-2756-j7rr-9464), [uuid](https://github.com/advisories/GHSA-w5hq-g745-h8pq) and [zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5). Keep the share limited to trusted files. Avoid processing untrusted documents or archives.
 - Use this as a **personal bridge**. Only connect accounts you control and trust. Connectors on the same HTTPS worker share an engine. Treat session history, searches, process details and diagnostic metadata as potentially visible across those clients.
 - A shared folder constrains direct file operations. Approved shell commands and native agent tools can reach anything your Windows account can access. Code in writable projects can run later during builds. Keep credentials, backups, profiles and startup files outside grants. Content returned to an AI app may go to its provider.
 - **Write denied immediately** — check `.\Manage.ps1 rules`, `.\Manage.ps1 events`, the caller, path, both move endpoints, operation and expiry. The running release uses a combined error for policy denial, rejection and timeout. Confirm the actual audit decision.
