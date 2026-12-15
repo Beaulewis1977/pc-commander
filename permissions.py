@@ -171,28 +171,35 @@ class Policy(Strict):
         return "manual" if self.expires is not None and now >= self.expires else self.mode
 
     def decide(self, client, tool, paths, args, sensitive, now, owned=False):
+        return self.evaluate(client, tool, paths, args, sensitive, now, owned)[0]
+
+    def trusts(self, client):
+        return bool({client, client.split("/")[0]}.intersection(self.trusted))
+
+    def evaluate(self, client, tool, paths, args, sensitive, now, owned=False):
+        """One decision path for dispatch and the caller's read-only preflight."""
         mode = self.active(now)
         allowed = False
         for rule in self.rules:
             if rule.matches(client, tool, paths, args, now):
                 if rule.effect == "deny":
-                    return "deny"
+                    return "deny", "explicit_deny"
                 allowed = True
         if not sensitive:
-            return "read"
+            return "read", "read_access"
         if mode == "manual":
-            return "prompt"
+            return "prompt", "manual"
         if mode == "read-only":
-            return "deny"
-        if mode == "unattended" and not {client, client.split("/")[0]}.intersection(self.trusted):
-            return "deny"
+            return "deny", "read_only"
+        if mode == "unattended" and not self.trusts(client):
+            return "deny", "untrusted_client"
         if tool in PROCESS and not owned:
             allowed = False
         if tool == "start_process" and ("shell" in args or set(args) - {"command", "timeout_ms", "verbose_timing"}):
             allowed = False
         if allowed:
-            return "auto"
-        return "deny" if mode == "unattended" else "prompt"
+            return "auto", "matching_grant"
+        return ("deny" if mode == "unattended" else "prompt"), "no_matching_grant"
 
 
 class Settings:

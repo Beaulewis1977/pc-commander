@@ -4,6 +4,14 @@ Run these commands locally from the **installed** project in your signed-in Wind
 
 ## Daily use
 
+**Troubleshooting writes.** Check `bridge_status` for the caller's trust and tools
+with unexpired grants. Pass `path` to preview policy decisions for creation, rewrite,
+append and editing. Add `destination` to check both endpoints of a move. The preview
+does not test Windows access or execute the action. Inspect local rules and events
+for the actual decision. An explicit deny wins. An unmatched unattended call returns
+`no_matching_grant` without a dialog. `approval_declined` and `approval_timeout`
+refer to a prompt. A `filesystem_error` indicates an I/O failure.
+
 ### Project, document and download grants
 
 The owner's exact `Projects` folder can contain this installation. An explicit file

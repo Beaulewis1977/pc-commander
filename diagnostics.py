@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastmcp.exceptions import ToolError
 import runtime as rt
-from permissions import MODES, identity, protected
+from permissions import FILES, MODES, identity, protected
 
 READ_TOOLS = {"list_files", "find_files", "read_text_file", "list_devices", "who_am_i", "get_usage_stats",
               "bridge_status", "system_health", "process_tree", "resource_history", "watchdog_status",
@@ -20,12 +20,39 @@ def snapshot():
 
 def register(server, policy, annotations):
     @server.tool(annotations=annotations)
-    def bridge_status() -> dict:
-        """Connector readiness, last client activity, heartbeat and effective permission mode."""
+    def bridge_status(path: str | None = None, destination: str | None = None) -> dict:
+        """Readiness and caller grants. Supply a path for policy checks and a destination for a move.
+        These checks do not write, prompt, verify Windows ACLs or reserve authorization."""
         settings = policy.settings.get()
-        return {**rt.status(), "client": identity(policy.mode), "modes": list(MODES),
-                "mode": settings.active(time.time()), "expires": settings.expires,
-                "invalid_update": policy.settings.invalid}
+        client, now = identity(policy.mode), time.time()
+        status = {**rt.status(), "client": client, "modes": list(MODES),
+                  "mode": settings.active(now), "expires": settings.expires,
+                  "invalid_update": policy.settings.invalid}
+        if policy.settings.invalid or status["disconnected"]:
+            return {**status, "file_policy": {"blocked": True}}
+        grants = {r.tool for r in settings.rules if r.effect == "allow" and r.tool in FILES
+                  and r.client in (client, client.split("/")[0]) and (r.expires is None or now < r.expires)}
+        status["file_policy"] = info = {
+            "trusted_for_unattended": settings.trusts(client),
+            "tools_with_unexpired_grants": sorted(grants),
+            "note": "Grants are scoped. Denies win. Unattended requires trust and a matching grant. Supply path for a policy check.",
+        }
+        if destination is not None and path is None:
+            raise ToolError("Provide the source path when checking a move.")
+        if path is not None:
+            target = protected(policy.safe_path(path, True), write=True, recursive=destination is not None)
+            checks = {}
+            for tool, operation in (("create_directory", None), ("write_file", "rewrite"),
+                                    ("write_file", "append"), ("edit_block", None), ("move_file", None)):
+                paths = [target]
+                if tool == "move_file":
+                    if destination is None:
+                        continue
+                    paths.append(protected(policy.safe_path(destination, True), write=True, recursive=True))
+                decision, reason = settings.evaluate(client, tool, paths, {"mode": operation}, True, now)
+                checks[tool + ("." + operation if operation else "")] = dict(decision=decision, reason=reason)
+            info["policy_only"] = checks
+        return status
 
     @server.tool(annotations=annotations)
     def system_health() -> dict:

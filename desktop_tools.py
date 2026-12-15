@@ -53,6 +53,26 @@ def absolute_drive_root(path, local_drives):
     return root
 
 
+class AuthorizationError(ToolError):
+    messages = {
+        "explicit_deny": "Policy denied this action by an explicit deny rule.",
+        "read_only": "Policy denied this action in read-only mode.",
+        "untrusted_client": "Policy denied this action. This client is not trusted for unattended use.",
+        "no_matching_grant": "Policy denied this action. No active grant covers this client, tool, operation and all paths. Unattended mode does not prompt.",
+        "invalid_policy": "The owner policy could not be loaded. Local repair is required.",
+        "disconnected": "Disconnected by the PC owner.",
+        "approval_busy": "Another action is waiting for local approval.",
+        "approval_declined": "The Windows user declined this action.",
+        "approval_timeout": "The local approval dialog timed out.",
+        "approval_unavailable": "Windows could not complete the approval dialog.",
+        "policy_changed": "Policy changed during approval. Request the action again.",
+    }
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(f"[{reason}] {self.messages[reason]}")
+
+
 class DesktopToolPolicy(Middleware):
     def __init__(self, root, check_entry, approve, local_drives=(), mode='stdio', settings=None):
         self.mode = mode
@@ -97,8 +117,12 @@ class DesktopToolPolicy(Middleware):
                     if not allow_missing:
                         raise
                     missing = True
+        except FileNotFoundError:
+            raise ToolError("[filesystem_missing] The requested path does not exist.") from None
+        except PermissionError:
+            raise ToolError("[filesystem_access] Windows denied access to that path.") from None
         except OSError:
-            raise ToolError("Windows could not access that path.") from None
+            raise ToolError("[filesystem_error] Windows could not access that path.") from None
         protected(current)
         return str(current)
 
@@ -209,19 +233,38 @@ class DesktopToolPolicy(Middleware):
             break
 
     async def authorize(self, client, name, paths, args, message=None):
+        def deny(reason):
+            rt.audit("approval", client=client, tool=name, decision="deny", reason=reason)
+            raise AuthorizationError(reason)
+
         policy = self.settings.get()
         if (rt.STATE / "emergency").exists():
-            raise ToolError("Disconnected by the PC owner.")
-        decision = policy.decide(client, name, paths, args, message is not None, time.time(),
-                                 self.owned(client, args.get("pid")) if name in {"kill_process", "force_terminate"} else False)
+            deny("disconnected")
+        if self.settings.invalid and name != "bridge_status":
+            deny("invalid_policy")
+        owned = name in {"kill_process", "force_terminate"} and self.owned(client, args.get("pid"))
+        decision, reason = policy.evaluate(client, name, paths, args, message is not None, time.time(), owned)
+        if decision == "deny":
+            deny(reason)
         if decision == "prompt":
             if self.approval_lock.locked():
-                raise ToolError("Another action is waiting for local approval.")
+                deny("approval_busy")
             async with self.approval_lock:
-                accepted = await self.approve(f"Client: {client}\n{message}")
-                decision = "once" if accepted and self.settings.get() is policy else "deny"
-        rt.audit("approval", client=client, tool=name, decision=decision)
-        return decision != "deny" and not (rt.STATE / "emergency").exists()
+                try:
+                    accepted = await self.approve(f"Client: {client}\n{message}")
+                except TimeoutError:
+                    deny("approval_timeout")
+                except OSError:
+                    deny("approval_unavailable")
+                if not accepted:
+                    deny("approval_declined")
+                if self.settings.get() is not policy or self.settings.invalid:
+                    deny("policy_changed")
+                decision, reason = "once", "local_approval"
+        if (rt.STATE / "emergency").exists():
+            deny("disconnected")
+        rt.audit("approval", client=client, tool=name, decision=decision, reason=reason)
+        return decision
 
     async def on_initialize(self, context, call_next):
         rt.audit("client_initialize", transport=self.mode)
@@ -265,13 +308,26 @@ class DesktopToolPolicy(Middleware):
             if pid in self.sessions and not self.owned(client, pid):
                 raise ToolError("This session has ended or belongs to another client.")
         message = self.approval_message(name, arguments) if name in WRITE_TOOLS else None
-        if not await self.authorize(client, name, paths, arguments, message):
-            raise ToolError("The Windows user declined the action, policy denied it or approval timed out.")
+        await self.authorize(client, name, paths, arguments, message)
         if message:
             arguments = self.normalize(name, arguments)
         message = context.message.model_copy(update={"arguments": arguments})
         started = time.time()
-        result = await call_next(context.copy(message=message))
+        try:
+            result = await call_next(context.copy(message=message))
+        except TimeoutError:
+            raise ToolError("[execution_timeout] Tool execution timed out. Verify the result before retrying.") from None
+        except OSError:
+            if name not in FILE_PATHS:
+                raise
+            raise ToolError("[filesystem_error] Windows could not complete the filesystem operation.") from None
+        if name in FILE_PATHS and getattr(result, "is_error", False):
+            detail = next((part.text for part in result.content if hasattr(part, "text")), "")
+            code = re.search(r"\b(EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOENT|EBUSY|ENOSPC|EROFS|EXDEV)\b", detail)
+            if code:
+                raise ToolError(f"[filesystem_error] Windows file operation failed ({code[1]}).")
+            # Keep the engine's validation and edit diagnostics separate from policy denial.
+            raise ToolError(f"[file_tool_error] {detail or 'The file tool reported an error.'}")
         if name == "start_process":
             self.remember_process(client, result, started)
         return result

@@ -39,7 +39,7 @@ def show_approval() -> int:
     topmost = 0x40000
     flags = yes_no | warning_icon | default_no | foreground | topmost
     answer = ctypes.windll.user32.MessageBoxW(None, message, "PC MCP Bridge", flags)
-    return 0 if answer == 6 else 1  # IDYES is 6.
+    return {6: 0, 7: 1}.get(answer, 2)  # IDYES, IDNO, dialog failure
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["_approve"]:
@@ -63,7 +63,7 @@ import runtime as rt
 from runtime import clean_subprocess_environment
 from permissions import identity, protected
 from diagnostics import register
-from desktop_tools import DesktopToolPolicy, absolute_drive_root, desktop_lifespan
+from desktop_tools import AuthorizationError, DesktopToolPolicy, absolute_drive_root, desktop_lifespan
 from gemini_auth import GeminiAuthorization, enable_pairing
 
 
@@ -213,7 +213,7 @@ def read_shared_text(root: Path, location: str, start_line: int, line_count: int
     }
 
 
-async def request_approval(message: str) -> bool:
+async def request_approval(message: str, *, report_failure=False) -> bool:
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-I", str(Path(__file__).resolve()), "_approve",
         stdin=asyncio.subprocess.PIPE,
@@ -224,8 +224,12 @@ async def request_approval(message: str) -> bool:
     )
     try:
         await asyncio.wait_for(process.communicate(message.encode("utf-8")), APPROVAL_SECONDS)
+        if report_failure and process.returncode not in (0, 1):
+            raise OSError("Approval dialog unavailable")
         return process.returncode == 0
     except TimeoutError:
+        if report_failure:
+            raise
         return False
     finally:
         if process.returncode is None:
@@ -310,14 +314,14 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
     if local_drives:
         scope += " Absolute Windows paths on enabled local drives are also available. Use who_am_i to list the drives."
     async def prompt(message):
-        return await request_approval(message)
+        return await request_approval(message, report_failure=True)
 
     policy = DesktopToolPolicy(root, get_entry_info, prompt, local_drives, mode)
     server = FastMCP(
         "PC MCP Bridge", version="1.0.0", auth=auth,
         lifespan=desktop_lifespan(PROJECT, root, clean_subprocess_environment(), local_drives) if extended else None,
         middleware=[policy],
-        instructions=scope + " The local owner controls permissions. Use bridge_status to check approval mode.",
+        instructions=scope + " Unattended writes need a matching owner grant. Check bridge_status with path for policy decisions.",
     )
     shell_lock = asyncio.Lock()
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
@@ -391,8 +395,10 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
                 f"Working folder: {cwd}\nTime limit: {timeout_seconds} seconds\n\n"
                 f"Command:\n{command}\n\nRun this exact command?"
             )
-            if not await policy.authorize(identity(mode), "run_powershell", [cwd.resolve()], {"command": command}, message):
-                return {"status": "not_approved"}
+            try:
+                await policy.authorize(identity(mode), "run_powershell", [cwd.resolve()], {"command": command}, message)
+            except AuthorizationError as exc:
+                return {"status": "not_approved", "reason": exc.reason, "message": str(exc)}
             cwd, info = path_in_shared(base, location)
             if not stat.S_ISDIR(info.st_mode):
                 raise ToolError("The working directory changed before execution.")
