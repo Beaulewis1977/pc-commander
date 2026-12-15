@@ -5,6 +5,9 @@ description = "Personal Windows file and PowerShell MCP bridge"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastmcp-slim[server]==4.2.8",
+    "nvidia-ml-py>=12,<14",
+    "psutil>=7.0,<8",
+    "pygit2>=1.17,<2",
     "pyperclip==1.11.0",
     "pywin32==312; sys_platform == 'win32'",
 ]

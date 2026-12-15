@@ -1,110 +1,118 @@
-# PC MCP Bridge for Windows
+# PC Commander for Windows
 
-PC MCP Bridge lets ChatGPT, Claude, and supported Gemini clients use files and approved shell commands on your Windows PC. It runs the open-source Desktop Commander engine locally. The bridge has no monthly tool-call meter or separate subscription. It also works without GitHub or Vercel. Your AI provider's plan, model, and connector limits still apply. Claude web and Gemini web can use Tailscale Funnel on the free Personal plan, subject to Funnel limits. [Desktop Commander source](https://github.com/wonderwhy-er/DesktopCommanderMCP) · [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) · [Tailscale plans](https://tailscale.com/pricing)
+Give your AI apps a connection to files, PowerShell and system diagnostics on your own Windows PC. **PC MCP Bridge** runs locally and exposes 37 Model Context Protocol (MCP) tools. Start with a shared folder and a Windows confirmation dialog for writes and commands. Add providers and optional automation as you need them.
 
-## Install once
+[Connect your apps](PROVIDERS.md) · [Permissions and monitoring](OPERATIONS.md) · [Upgrade or roll back](MIGRATION.md) · [Instructions for setup agents](AGENTS.md)
 
-1. Extract the ZIP or clone the source. Open a regular PowerShell window in the project folder.
-2. Install [Node.js 22.12 or newer](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed. Reopen PowerShell after installation. Have Chrome installed if you plan to create PDFs.
-3. Run the commands below. If Windows blocks `Start.ps1` after download, review the file, then run `Unblock-File -LiteralPath .\Start.ps1` and retry.
+## Give this to a setup agent
+
+Use an agent that can run PowerShell **on the target Windows PC**. Copy the whole request below. A web chat without PC access can guide you through the steps.
+
+> Set up https://github.com/Beaulewis1977/pc-commander on my Windows PC. Read README.md, AGENTS.md and PROVIDERS.md first. Check for an existing installation. Ask which AI apps I use, set up each supported route, and preserve my other settings. Start with shared-folder access and manual approvals. Run the standalone check, then verify a real read from each app. Let me handle sign-ins, keys and consent locally. Ask before enabling a public endpoint, startup, broader file access or automatic approvals. Report which connections passed and what still needs me.
+
+Every installation uses its owner's accounts, keys and settings. Cloning this repository grants no access to someone else's PC. The bridge has no subscription or per-call meter. Provider, model, network and account restrictions still apply.
+
+## First install
+
+Use a signed-in Windows session and ordinary PowerShell. Install [Git](https://git-scm.com/download/win), [Node.js 22.12+ with npm](https://nodejs.org/) and [uv](https://docs.astral.sh/uv/getting-started/installation/). Reopen PowerShell after installing them. uv manages Python 3.12. PDF rendering also needs Chrome. If you already have a bridge, follow [migration](MIGRATION.md) first.
 
 ```powershell
+$install = Join-Path $HOME 'Projects\pc-commander'
+if (Test-Path -LiteralPath $install) { throw 'Existing folder. See MIGRATION.md before continuing.' }
+git clone https://github.com/Beaulewis1977/pc-commander.git $install
+if ($LASTEXITCODE) { throw 'Clone failed' }
+Set-Location -LiteralPath $install
 .\Start.ps1 Setup
+if ($LASTEXITCODE) { throw 'Setup failed' }
+.\.venv\Scripts\python.exe -I client_setup.py --check
 ```
 
-The setup installs the pinned Python and Node dependencies and puts a plain-text test fixture at `shared\bridge-test.txt`. Put files you want to share in `shared`. You can also add `-SharedFolder 'C:\Projects\Example'` to either of the web start commands. For local stdio clients, set `PC_MCP_SHARED_FOLDER` in that client's server configuration. Each running bridge uses the folder selected at startup.
+If you downloaded a ZIP, extract it to a permanent local folder, open PowerShell there and run the last three lines. Review downloaded scripts before unblocking individual files. Keep the installation out of synced folders. Setup uses the lockfiles, creates `shared\bridge-test.txt` if missing and leaves all connectors, drive expansion, startup and automatic grants off on a fresh installation.
 
-## Connect ChatGPT web
+**Expected result** — `Standalone stdio OK | 37 tools`, a local profile ID, `manual` and `shared fixture OK`. The check starts and closes a temporary local worker. It does not configure an application. Run all subsequent commands from the installation folder.
 
-1. In [OpenAI Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), create a tunnel for the ChatGPT workspace you use. Create a restricted runtime key with **Tunnels Read + Use**. [OpenAI secure MCP tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-2. Run the command below in a dedicated PowerShell window. The script downloads and checksums the official client on first use. Enter your tunnel ID and runtime key when prompted. Keep the window open. To skip the tunnel ID prompt, add `-TunnelId 'tunnel_…'` with the ID from the platform. Keep the key in your password manager and enter it only in PowerShell.
-3. In [ChatGPT Plugins](https://chatgpt.com/plugins), choose **+ → Add custom MCP server → Tunnel**, select the tunnel and name the plugin `PC MCP Bridge`. Use **No authentication** for the MCP server. The OpenAI tunnel authenticates the workspace and uses a private local stdio process. Enable the plugin in a fresh chat. [ChatGPT custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+## Choose your providers
+
+| App | Connection | Setup |
+|---|---|---|
+| ChatGPT web | OpenAI Secure MCP Tunnel to local stdio | [Create or reuse a tunnel](PROVIDERS.md#chatgpt-web) |
+| Claude web | Authenticated public HTTPS with a bearer key | [Start HTTPS](PROVIDERS.md#shared-https) and [connect Claude](PROVIDERS.md#claude-web) |
+| Gemini web | Same HTTPS endpoint with OAuth and a one-time local approval | [Start HTTPS](PROVIDERS.md#shared-https) and [pair Gemini](PROVIDERS.md#gemini-web) |
+| Claude Desktop, Claude Code, Gemini CLI, Google Antigravity | App-launched local stdio if supported by the installed client | [Generate JSON](PROVIDERS.md#local-apps) |
+| Codex desktop and CLI | Local stdio via the active Codex configuration | [Generate TOML](PROVIDERS.md#local-apps) |
+| Other MCP hosts, including local model managers | Depends on the host's transport and ability to call external tools | [Check compatibility](PROVIDERS.md#other-hosts) |
+
+For a quick local connection, generate **one** snippet for the host you use. These commands print absolute paths for this machine. They never write app settings.
 
 ```powershell
-.\Start.ps1 ChatGPT
+.\.venv\Scripts\python.exe -I -X utf8 client_setup.py --profile claude-desktop --format json
+.\.venv\Scripts\python.exe -I -X utf8 client_setup.py --profile codex --format toml
 ```
 
-When updating an existing connector, open its settings and choose **Manage app → Refresh tools**.
+Merge only the new server entry. Then ask **each app**, in its own chat, to use PC Commander to call `bridge_status`, `who_am_i` and `read_text_file` on `bridge-test.txt`. Expect `The PC MCP Bridge can read this file.` Verify the client label and a fresh event with `.\Manage.ps1 calls`. A service can be ready even if the app has no working connection.
 
-## Start the HTTPS bridge for Claude web and Gemini web
+## What you can do
 
-Set up [Tailscale for Windows](https://tailscale.com/download/windows) and sign in. Generate your bridge key once during initial setup. This copies the key to the Windows clipboard and saves its hash locally. Save the key somewhere you control. Repeating this command rotates the key and requires updating the Claude connector.
+| Task | Tools |
+|---|---|
+| Browse and search | `list_files`, `find_files`, `list_directory`, `start_search`, `get_more_search_results`, `list_searches`, `stop_search` |
+| Read files and metadata | `read_text_file`, `read_file`, `read_multiple_files`, `get_file_info` |
+| Create, edit and organize | `create_directory`, `write_file`, `edit_block`, `move_file`, `write_pdf` |
+| Run PowerShell and work with terminal sessions | `run_powershell`, `start_process`, `read_process_output`, `interact_with_process`, `list_sessions`, `list_processes`, `force_terminate`, `kill_process` |
+| Inspect configuration and usage | `get_config`, `set_config_value`, `get_recent_tool_calls`, `list_devices`, `who_am_i`, `get_usage_stats` |
+| Diagnose the PC and bridge | `bridge_status`, `system_health`, `process_tree`, `resource_history`, `watchdog_status`, `bridge_events`, `git_inspect` |
+
+The bridge combines native Windows tools with the pinned [Desktop Commander engine](https://github.com/wonderwhy-er/DesktopCommanderMCP). Read text, Markdown, code, CSV, JSON, supported images, Word, Excel and PDF files. Use `edit_block` for targeted edits. For an existing nonempty file, explicitly choose `append` or `rewrite`. Rewrite replaces the contents. Moves require one rule covering both paths. Git inspection supports status, HEAD and branches in ordinary checkouts.
+
+## Choose how writes work
+
+| Mode | Sensitive actions |
+|---|---|
+| Manual, the default | Ask on the PC. One approval covers one request. |
+| Read-only | Refuse writes and commands. Some read tools still expose system information. |
+| Scoped | Automatically approve matching grants and ask about other sensitive calls. |
+| Unattended | Require **both** a trusted client and a matching grant. Otherwise deny without prompting. |
+
+Explicit denies win. Ordinary reads remain available inside the configured boundary unless denied. Trust alone gives no write permission. A provider's own approval controls are independent. `bridge_status` shows the current mode, not a guarantee that an individual path or tool is allowed.
+
+**Example for the owner** — on a fresh installation, allow ChatGPT to create folders, write, append, edit and move items in one disposable folder for 15 minutes. Changing mode affects the whole bridge. Review existing rules and trust before using this on a configured PC.
 
 ```powershell
-.\Start.ps1 NewClaudeKey
-tailscale funnel --bg --https=443 8765
-tailscale funnel status
-```
-
-Copy your `https://<computer>.<tailnet>.ts.net` address from the Funnel output. Start the bridge in a dedicated PowerShell window using your HTTPS origin without `/mcp`. The server listens on `127.0.0.1:8765`. Your connector URL is the same public HTTPS address with `/mcp` appended. Keep the bridge window open. [Tailscale Funnel setup](https://tailscale.com/docs/use-cases/application-testing/share-local-dev-server-with-internet)
-
-```powershell
-.\Start.ps1 Claude -PublicUrl 'https://your-computer.your-tailnet.ts.net'
-```
-
-After a reboot, sign in to Windows, check `tailscale funnel status`, and rerun the bridge command. Re-enable Funnel only if the 443 route is missing. To stop the web bridge, press `Ctrl+C` in its window. If you also want to turn off this Funnel route, use `tailscale funnel --bg --https=443 8765 off`.
-
-### Claude web
-
-In Claude, open **Customize → Connectors → Add custom connector**. Paste the public URL ending in `/mcp`, choose **API key → Authorization: Bearer**, and paste the bridge key you saved. Enable the connector in your Claude chat. [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-
-When updating an existing connector, open its plugin page and choose **More options → Refresh tools list**.
-
-### Gemini web
-
-Gemini's consumer custom apps require an eligible personal account with History enabled. Google currently lists availability for U.S. adults using the English Gemini web or mobile app. [Gemini custom apps requirements](https://support.google.com/gemini/answer/17209137)
-
-1. Open **Customize → Connectors → Create custom app** in [Gemini](https://gemini.google.com/customize/connectors). Enter the same HTTPS URL ending in `/mcp`. The bridge supplies Gemini's OAuth configuration automatically. [Gemini OAuth discovery](https://developers.google.com/connected-apps/mcp/oauth)
-2. In a second PowerShell window in the project folder, run `.\Start.ps1 PairGemini` immediately before clicking **Connect** in Gemini. The command opens a five-minute window for one pairing. Review the consent screen. When the local Windows dialog asks to pair Gemini, approve it on the PC. Retry `PairGemini` if you miss the dialog.
-3. Once Gemini shows **Save your custom app** with the available actions, click **Connect** to finish. Use the app's `@` mention in a new Gemini chat. Pairing credentials are encrypted under the Windows account and used again after normal restarts. Run `PairGemini` again only if Gemini asks to reconnect.
-
-```powershell
-.\Start.ps1 PairGemini
-```
-
-### Gemini on the Windows desktop
-
-Google currently documents custom apps for Gemini web and mobile. For a desktop workflow with the custom connector, use Gemini web in your Windows browser. Gemini CLI is a separate local client with MCP support. To use it, sign in interactively, then add this entry to your existing `%USERPROFILE%\.gemini\settings.json` under `mcpServers`, using the absolute paths below. [Gemini custom app availability](https://support.google.com/gemini/answer/17209137) · [Gemini CLI MCP configuration](https://geminicli.com/docs/tools/mcp-server/)
-
-## Claude Desktop and other local MCP clients
-
-In Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.json` under `mcpServers`. Preserve the other entries. Replace both example paths with the installation's absolute paths. Exit Claude Desktop from **Menu → File → Exit**, reopen it, and start a fresh chat so it loads the current tools. The client starts the local bridge itself. [Claude Desktop local MCP servers](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop)
-
-```json
-{
-  "mcpServers": {
-    "pc-mcp-bridge": {
-      "command": "C:\\path\\to\\PC-MCP-Bridge\\.venv\\Scripts\\python.exe",
-      "args": ["-I", "-u", "C:\\path\\to\\PC-MCP-Bridge\\bridge.py", "stdio"]
-    }
-  }
+$folder = New-Item -ItemType Directory -Path (Join-Path .\shared ('Trial-' + [guid]::NewGuid().ToString('N')))
+foreach ($tool in 'create_directory','write_file','edit_block','move_file') {
+    .\Manage.ps1 allow chatgpt $tool --project $folder.FullName --minutes 15
+    if ($LASTEXITCODE) { throw 'Review rules before continuing' }
 }
+.\Manage.ps1 rules
+.\Manage.ps1 mode unattended --trust chatgpt --minutes 15
+$folder.Name
 ```
 
-## What the tools can do
+Ask ChatGPT to create a new note inside the printed folder, append one line and read it back. Use `.\Manage.ps1 manual` to stop automatic approvals immediately. See [owner controls](OPERATIONS.md) for revocation, other clients, time limits and project grants.
 
-| Work | Tools |
-| --- | --- |
-| Read files | `read_file`, `read_multiple_files`, `read_text_file`, `get_file_info` |
-| Save and edit | `write_file`, `edit_block`, `write_pdf`, `create_directory`, `move_file` |
-| Explore and search | `list_directory`, `list_files`, `find_files`, `start_search`, `get_more_search_results`, `list_searches`, `stop_search` |
-| Run commands and interact with processes | `run_powershell`, `start_process`, `read_process_output`, `interact_with_process`, `list_sessions`, `list_processes`, `force_terminate`, `kill_process` |
-| Inspect the bridge | `get_config`, `set_config_value`, `get_recent_tool_calls`, `list_devices`, `who_am_i`, `get_usage_stats` |
+**Other folders** — use a dedicated shared root for a specific project whenever possible. `.\Start.ps1 UseAllLocalDrives` expands file access for **every connector** after restart, including reads outside write grants. `.\Start.ps1 UseSharedFolder` reverses that setting after restart. The Projects, Documents and Downloads permissions in the operations guide are optional. No personal paths or grants are bundled.
 
-Use `read_file` for Markdown, plain text, code, CSV, JSON, PDF, Word `.docx`, Excel `.xlsx`, and supported images. Use `write_file` for text, Markdown, and supported Office formats, `write_pdf` for PDF creation and editing, and `edit_block` for edits to text files. Client capabilities determine how images and other non-text results appear in chat.
+## Background operation and recovery
 
-The bridge includes the local Desktop Commander file, search, and process tools. Desktop Commander Remote's hosted support, telemetry, companion panel, remote call review and rerun, stored remote results, and agent shutdown tools are specific to that service. This bridge uses native Windows approval dialogs, local call history, and the PowerShell window for shutdown. Configuration calls can adjust line limits. Set the shared folder through the launcher or the local client configuration.
+The [optional supervisor](PROVIDERS.md#optional-background-operation) manages separate ChatGPT, HTTPS and watchdog jobs, checks readiness, retries failures with backoff and can start after Windows sign-in. Local stdio workers belong to their apps. The watchdog records CPU, RAM, process activity and available GPU and temperature readings. Start with monitoring only. [Watchdog settings and limits](OPERATIONS.md#watchdog-and-diagnostics)
 
-File tools are scoped to the chosen folder and exclude Windows links. Shell commands run with your Windows user's own permissions. They can reach files outside `shared`. Read each terminal request before approving it. Declining the prompt or letting it expire blocks the action. File contents and command output returned to a web chat are sent to the AI provider. The PC needs to be awake, online, and signed in to Windows to receive prompts.
+```powershell
+.\Manage.ps1 status
+.\Manage.ps1 calls
+.\Manage.ps1 warnings
+.\Manage.ps1 help
+```
 
-The pinned Desktop Commander dependency tree still has reported npm advisories in `glob`, `unzipper`, `uuid`, and `zod`. Use a shared folder containing files you trust. [glob advisory](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) · [unzipper advisory](https://github.com/advisories/GHSA-2756-j7rr-9464) · [uuid advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq) · [zod advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+For urgent disconnection use `.\Manage.ps1 emergency`. It can interrupt active work. Verify the block and review [recovery steps](OPERATIONS.md) before resuming. Keep a separate backup of important files.
 
-## Test and share
+## Security and troubleshooting
 
-- Read `bridge-test.txt` from a fresh chat to verify the connection. To verify Markdown editing, have the chat save `bridge-smoke.md` containing `# Bridge smoke test`, approve it, then ask it to read the file back.
-- To check the shell, ask it to run `Write-Output 'pc-mcp-shell-ok'` in PowerShell. Approve the exact command when the local Windows prompt appears.
-- Run the regression suite from the project directory using `uv run --locked python -X utf8 -m unittest -v`. It uses temporary fixtures and simulates local approvals. PDF rendering uses Chrome.
-- The ZIP can be shared or published to GitHub. Each person runs setup on their own PC and creates their own keys, connectors, and tunnels. Ship only the source files. Keep `.venv`, `node_modules`, `private`, and `shared` out of source control.
+- Use this as a **personal bridge**. Only connect accounts you control and trust. Connectors on the same HTTPS worker share an engine. Treat session history, searches, process details and diagnostic metadata as potentially visible across those clients.
+- A shared folder constrains direct file operations. Approved shell commands and native agent tools can reach anything your Windows account can access. Code in writable projects can run later during builds. Keep credentials, backups, profiles and startup files outside grants. Content returned to an AI app may go to its provider.
+- **Write denied immediately** — check `.\Manage.ps1 rules`, `.\Manage.ps1 events`, the caller, path, both move endpoints, operation and expiry. The running release uses a combined error for policy denial, rejection and timeout. Confirm the actual audit decision.
+- **No tools or failed standalone check** — verify `node.exe --version` and `uv --version` in a new PowerShell window, use a fresh install for `--check` and verify the app's executable and script paths. A missing watchdog is normal before starting it. Check local prompts, provider eligibility and tool refresh separately.
+- **Maintenance** — review the pinned dependency tree before handling sensitive files. Use `npm.cmd audit --omit=dev` to check advisories. Avoid automatic dependency changes on a running installation. For a regression run in a separate unconfigured clone use `uv run --locked python -X utf8 -m unittest discover -v` after setup. Tests use temporary files and local processes.
+- Share the GitHub URL or its source archive. Never distribute an installed folder, `private`, `shared`, logs, generated client settings or policy exports.
 
 ---
 

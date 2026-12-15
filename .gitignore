@@ -3,3 +3,27 @@ node_modules/
 __pycache__/
 private/
 shared/
+
+/PC-MCP-Bridge-Setup.md
+
+# Local evidence, owner-only onboarding and recovery records
+/ACCEPTANCE.md
+/DEPLOYMENT-ACCEPTANCE.md
+/CPU-INCIDENT.md
+/UPGRADE.md
+/INDEPENDENT-REVIEW.md
+/FINAL-INDEPENDENT-REVIEW.md
+*.dpapi
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.bak
+*.zip
+*.local.json
+*.local.toml
+*.py[cod]
+.pytest_cache/

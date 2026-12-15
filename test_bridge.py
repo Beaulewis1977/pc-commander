@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 
 import bridge
 from desktop_tools import CORE_TOOLS
+from diagnostics import READ_TOOLS
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
@@ -86,7 +87,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             names = {tool.name for tool in await client.list_tools()}
             built_in = {"list_files", "find_files", "read_text_file", "run_powershell",
                         "list_devices", "who_am_i", "get_usage_stats"}
-            self.assertEqual(names, CORE_TOOLS | built_in)
+            self.assertEqual(names, CORE_TOOLS | built_in | READ_TOOLS)
             result = await client.call_tool("read_text_file", {"path": "sample.txt"})
             self.assertIn("First line", result.data["text"])
 

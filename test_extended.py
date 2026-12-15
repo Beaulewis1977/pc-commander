@@ -24,13 +24,47 @@ class ExtendedTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    async def setup_client(self):
+    async def setup_client(self, local_drives=()):
         self.approval = self.enterContext(patch.object(bridge, "request_approval", return_value=True))
-        return await self.enterAsyncContext(Client(bridge.create_server(self.root, "stdio", extended=True)))
+        server = bridge.create_server(self.root, "stdio", extended=True, local_drives=local_drives)
+        return await self.enterAsyncContext(Client(server))
 
     async def text(self, client, tool, **arguments):
         response = await client.call_tool(tool, arguments)
         return "\n".join(block.text for block in response.content if block.type == "text")
+
+    async def test_local_drive_mode_reaches_a_sibling_and_still_approves_writes(self):
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sample = outside / "outside.md"
+        sample.write_text("External folder fixture", encoding="utf-8")
+        (self.root / "inside.txt").write_text("Shared folder fixture", encoding="utf-8")
+        drive = Path(outside.anchor)
+        client = await self.setup_client((drive,))
+
+        self.assertIn("External folder fixture", await self.text(client, "read_file", path=str(sample)))
+        result = (await client.call_tool("read_text_file", {"path": str(sample)})).data
+        self.assertEqual(result["path"], str(sample))
+        self.assertTrue((await client.call_tool("list_files", {"folder": str(drive)})).data["entries"])
+        self.assertIn("outside.md", await self.text(client, "list_directory", path=str(outside), depth=1))
+        found = await client.call_tool("find_files", {"folder": str(outside), "query": "outside"})
+        self.assertEqual(found.data["entries"], [{"path": str(sample), "type": "file"}])
+        self.assertIn("Shared folder fixture", await self.text(client, "read_file", path="inside.txt"))
+        self.assertEqual((await client.call_tool("who_am_i", {})).data["local_drives"], [str(drive)])
+
+        written = outside / "approved.txt"
+        self.approval.return_value = False
+        with self.assertRaisesRegex(ToolError, "declined"):
+            await self.text(client, "write_file", path=str(written), content="approved edit")
+        self.assertFalse(written.exists())
+        self.approval.return_value = True
+        await self.text(client, "write_file", path=str(written), content="approved edit")
+        self.assertEqual(written.read_text(encoding="utf-8").strip(), "approved edit")
+        with self.assertRaisesRegex(ToolError, "local Windows drive"):
+            await self.text(client, "read_file", path=r"\\server\share\outside.md")
+        with self.assertRaises(ToolError):
+            await self.text(client, "read_file", path="../outside.md")
+        shell = await client.call_tool("run_powershell", {"folder": str(outside), "command": "(Get-Location).Path"})
+        self.assertEqual(shell.data["output"].strip(), str(outside))
 
     async def test_read_edit_save_and_rename_multiple_formats(self):
         client = await self.setup_client()
@@ -166,3 +200,8 @@ class ExtendedTests(unittest.IsolatedAsyncioTestCase):
                 result = http.post("/mcp", json=call, headers={**headers, "Authorization": "Bearer " + bearer})
                 self.assertEqual(result.status_code, 200)
                 self.assertIn("write_file", {tool["name"] for tool in result.json()["result"]["tools"]})
+                status = http.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "bridge_status", "arguments": {}}},
+                    headers={**headers, "Authorization": "Bearer " + bearer})
+                actual = status.json()["result"]["structuredContent"]["client"]
+                self.assertEqual(actual.split("/")[0], "claude" if bearer == key else "gemini")

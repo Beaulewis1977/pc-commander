@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory, Position=0)]
-    [ValidateSet('Setup', 'ChatGPT', 'Claude', 'NewClaudeKey', 'PairGemini')]
+    [ValidateSet('Setup', 'ChatGPT', 'Claude', 'NewClaudeKey', 'PairGemini', 'UseAllLocalDrives', 'UseSharedFolder')]
     [string]$Mode,
     [string]$TunnelId,
     [string]$SharedFolder,
@@ -48,8 +48,13 @@ if ($Mode -eq 'Setup') {
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         throw 'Install uv from https://docs.astral.sh/uv/getting-started/installation/ and reopen PowerShell.'
     }
-    if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+    if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -or
+        -not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
         throw 'Install Node.js 22.12 or newer from https://nodejs.org/ and reopen PowerShell.'
+    }
+    $nodeVersion = & node.exe -p 'process.versions.node'
+    if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion -lt [version]'22.12.0') {
+        throw 'Node.js 22.12 or newer is required. Check node.exe on PATH before setup.'
     }
     npm.cmd ci --ignore-scripts --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -58,6 +63,7 @@ if ($Mode -eq 'Setup') {
     & $python -I bridge.py init
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Ready. The chat file tools start in $PSScriptRoot\shared."
+    Write-Host 'For a fresh standalone connection check, run .\.venv\Scripts\python.exe -I client_setup.py --check'
     exit 0
 }
 if (-not (Test-Path -LiteralPath $python -PathType Leaf) -or -not (Test-Path 'shared' -PathType Container)) {
@@ -70,6 +76,8 @@ try {
     switch ($Mode) {
         'NewClaudeKey' { & $python -I bridge.py new-claude-key }
         'PairGemini' { & $python -I bridge.py pair-gemini }
+        'UseAllLocalDrives' { & $python -I bridge.py all-local-drives }
+        'UseSharedFolder' { & $python -I bridge.py shared-folder-only }
         'Claude' {
             if ($PublicUrl) { & $python -I bridge.py claude --public-url $PublicUrl }
             else { & $python -I bridge.py claude }
@@ -79,6 +87,10 @@ try {
             if (-not $TunnelId) { $TunnelId = Read-Host 'OpenAI tunnel ID' }
             if ($TunnelId -notmatch '^tunnel_[a-zA-Z0-9]+$') { throw 'Enter a valid OpenAI tunnel ID.' }
 
+            $controlDir = Join-Path $PSScriptRoot 'private\control'
+            New-Item -ItemType Directory -Path $controlDir -Force | Out-Null
+            if (Test-Path -LiteralPath (Join-Path $controlDir 'emergency')) { throw 'Emergency disconnect is active.' }
+            $lock = [IO.File]::Open((Join-Path $controlDir 'tunnel.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
             $savedKey = $env:CONTROL_PLANE_API_KEY
             try {
                 if (-not $savedKey) {
@@ -87,9 +99,9 @@ try {
                     if (-not $env:CONTROL_PLANE_API_KEY) { throw 'A tunnel runtime key is required.' }
                 }
                 $healthFile = Join-Path $PSScriptRoot 'private\chatgpt-health-url.txt'
-                & $tunnelClient run --control-plane.tunnel-id $TunnelId --control-plane.api-key 'env:CONTROL_PLANE_API_KEY' --mcp.command './.venv/Scripts/python.exe -I -u bridge.py stdio' --health.listen-addr '127.0.0.1:0' --health.url-file $healthFile
+                & $tunnelClient run --control-plane.tunnel-id $TunnelId --control-plane.api-key 'env:CONTROL_PLANE_API_KEY' --mcp.command './.venv/Scripts/python.exe -I -u bridge.py stdio --client chatgpt' --health.listen-addr '127.0.0.1:0' --health.url-file $healthFile
             }
-            finally { $env:CONTROL_PLANE_API_KEY = $savedKey }
+            finally { $env:CONTROL_PLANE_API_KEY = $savedKey; $lock.Dispose() }
         }
     }
 }

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unicodedata
 import socket
+import contextlib
 from pathlib import Path, PureWindowsPath
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -49,6 +50,7 @@ import pyperclip
 import pywintypes
 import win32api
 import win32con
+import win32file
 import win32job
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -57,8 +59,27 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 sys.path.insert(0, str(PROJECT))
-from desktop_tools import DesktopToolPolicy, desktop_lifespan
+import runtime as rt
+from runtime import clean_subprocess_environment
+from permissions import identity, protected
+from diagnostics import register
+from desktop_tools import DesktopToolPolicy, absolute_drive_root, desktop_lifespan
 from gemini_auth import GeminiAuthorization, enable_pairing
+
+
+ALL_DRIVES_FLAG = KEY_HASH.with_name("all-local-drives.enabled")
+
+
+def configured_local_drives() -> tuple[Path, ...]:
+    if not ALL_DRIVES_FLAG.exists():
+        return ()
+    get_entry_info(ALL_DRIVES_FLAG)
+    local_types = {win32con.DRIVE_FIXED, win32con.DRIVE_REMOVABLE, win32con.DRIVE_CDROM, win32con.DRIVE_RAMDISK}
+    roots = tuple(Path(drive) for drive in win32api.GetLogicalDriveStrings().split("\0")
+                  if drive and win32file.GetDriveType(drive) in local_types)
+    if not roots:
+        raise ValueError("Windows reported no local drives.")
+    return roots
 
 
 class ClaudeKeyVerifier(TokenVerifier):
@@ -107,16 +128,26 @@ def path_in_shared(root: Path, relative_path: str) -> tuple[Path, os.stat_result
             info = get_entry_info(path)
     except OSError:
         raise ToolError("Cannot access that path in the shared folder.") from None
+    protected(path)
     return path, info
 
 
-def scan_shared(root: Path, location: str, query: str, recursive: bool) -> dict:
+def file_location(root: Path, location: str, local_drives: tuple[Path, ...]) -> tuple[Path, str, bool]:
+    path = Path(location)
+    if local_drives and path.is_absolute():
+        drive = absolute_drive_root(path, local_drives)
+        return drive, path.relative_to(drive).as_posix(), True
+    return root, location, False
+
+
+def scan_shared(root: Path, location: str, query: str, recursive: bool, full_paths: bool = False) -> dict:
     path, info = path_in_shared(root, location)
     if not stat.S_ISDIR(info.st_mode):
         raise ToolError("Choose a directory.")
     directories = [path]
     results = []
     scanned = 0
+    incomplete = False
     query = query.casefold()
     while directories:
         parent = directories.pop()
@@ -129,6 +160,8 @@ def scan_shared(root: Path, location: str, query: str, recursive: bool) -> dict:
                     child = Path(entry.path)
                     try:
                         child_info = get_entry_info(child)
+                        if child.name.lower() == "private":
+                            protected(child)
                     except (OSError, ToolError):
                         continue
                     directory = stat.S_ISDIR(child_info.st_mode)
@@ -138,15 +171,17 @@ def scan_shared(root: Path, location: str, query: str, recursive: bool) -> dict:
                         if len(results) == 200:
                             return {"entries": results, "truncated": True}
                         results.append({
-                            "path": child.relative_to(root).as_posix(),
+                            "path": str(child) if full_paths else child.relative_to(root).as_posix(),
                             "type": "directory" if directory else "file",
                         })
         except OSError:
-            raise ToolError("A directory could not be listed.") from None
-    return {"entries": sorted(results, key=lambda entry: entry["path"].casefold()), "truncated": False}
+            if parent == path:
+                raise ToolError("The requested directory could not be listed.") from None
+            incomplete = True
+    return {"entries": sorted(results, key=lambda entry: entry["path"].casefold()), "truncated": incomplete}
 
 
-def read_shared_text(root: Path, location: str, start_line: int, line_count: int) -> dict:
+def read_shared_text(root: Path, location: str, start_line: int, line_count: int, full_path: bool = False) -> dict:
     path, info = path_in_shared(root, location)
     if not stat.S_ISREG(info.st_mode) or info.st_size > FILE_LIMIT:
         raise ToolError("Choose a text file no larger than 1 MiB.")
@@ -171,23 +206,11 @@ def read_shared_text(root: Path, location: str, start_line: int, line_count: int
     end_line = start_line - 1 + line_count
     excerpt = "".join(lines[start_line - 1:end_line])
     return {
-        "path": path.relative_to(root).as_posix(),
+        "path": str(path) if full_path else path.relative_to(root).as_posix(),
         "text": excerpt[:OUTPUT_LIMIT],
         "line_count": len(lines),
         "truncated": len(excerpt) > OUTPUT_LIMIT,
     }
-
-
-def clean_subprocess_environment() -> dict[str, str]:
-    # Pass normal Windows session settings while keeping connector credentials out.
-    inherited = {
-        "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
-        "COMPUTERNAME", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS",
-        "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES",
-        "PROGRAMFILES(X86)", "PROGRAMW6432", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN",
-        "USERNAME", "USERPROFILE", "WINDIR",
-    }
-    return {name: value for name, value in os.environ.items() if name.upper() in inherited}
 
 
 async def request_approval(message: str) -> bool:
@@ -226,15 +249,12 @@ async def run_command(command: str, cwd: Path, timeout: int) -> dict:
         "} catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
     )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    job = win32job.CreateJobObject(None, "")
+    job = rt.job(24)
     process = None
     output = bytearray()
     truncated = False
     timed_out = False
     try:
-        job_settings = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-        job_settings["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, job_settings)
         process = await asyncio.create_subprocess_exec(
             str(powershell), "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded,
             cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -249,6 +269,7 @@ async def run_command(command: str, cwd: Path, timeout: int) -> dict:
                 handle.Close()
         except pywintypes.error:
             raise ToolError("PowerShell could not be attached to the Windows job. The command was skipped.") from None
+        rt.audit("shell_started", child=process.pid)
         process.stdin.write(b"Y")
         await process.stdin.drain()
         process.stdin.close()
@@ -264,6 +285,7 @@ async def run_command(command: str, cwd: Path, timeout: int) -> dict:
             timed_out = True
     finally:
         job.Close()
+        rt.audit("shell_cleanup", timed_out=timed_out)
         if process and process.returncode is None:
             try:
                 process.kill()
@@ -278,29 +300,41 @@ async def run_command(command: str, cwd: Path, timeout: int) -> dict:
     }
 
 
-def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, extended: bool = False, auth_provider=None) -> FastMCP:
+def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, extended: bool = False,
+                  auth_provider=None, local_drives: tuple[Path, ...] = ()) -> FastMCP:
     if mode == "claude" and not key_hash:
         raise ValueError("The HTTP server requires a connector key.")
     label = "Claude / HTTPS" if mode == "claude" else "Local MCP connection"
     auth = auth_provider or (ClaudeKeyVerifier(key_hash) if key_hash else None)
+    scope = "Relative paths start in the shared folder."
+    if local_drives:
+        scope += " Absolute Windows paths on enabled local drives are also available. Use who_am_i to list the drives."
+    async def prompt(message):
+        return await request_approval(message)
+
+    policy = DesktopToolPolicy(root, get_entry_info, prompt, local_drives, mode)
     server = FastMCP(
         "PC MCP Bridge", version="1.0.0", auth=auth,
-        lifespan=desktop_lifespan(PROJECT, root, clean_subprocess_environment()) if extended else None,
-        middleware=[DesktopToolPolicy(root, get_entry_info, request_approval)] if extended else None,
-        instructions="Files are relative to the shared folder. File writes and terminal actions require approval on the host PC. Ask the user to watch for the Windows prompt before invoking them.",
+        lifespan=desktop_lifespan(PROJECT, root, clean_subprocess_environment(), local_drives) if extended else None,
+        middleware=[policy],
+        instructions=scope + " The local owner controls permissions. Use bridge_status to check approval mode.",
     )
     shell_lock = asyncio.Lock()
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
+    register(server, policy, read_only)
+
     @server.tool(annotations=read_only)
     def list_files(folder: str = ".") -> dict:
-        """List directories and files in a shared folder. Use '.' to list the root."""
-        return scan_shared(root, folder, "", recursive=False)
+        """List files and directories. Use '.' for the shared folder or an enabled absolute Windows path."""
+        base, location, full_paths = file_location(root, folder, local_drives)
+        return scan_shared(base, location, "", recursive=False, full_paths=full_paths)
 
     @server.tool(annotations=read_only)
     def find_files(query: Annotated[str, Field(min_length=1, max_length=200)], folder: str = ".") -> dict:
         """Find files and directories by a case-insensitive substring in their names."""
-        return scan_shared(root, folder, query, recursive=True)
+        base, location, full_paths = file_location(root, folder, local_drives)
+        return scan_shared(base, location, query, recursive=True, full_paths=full_paths)
 
     @server.tool(annotations=read_only)
     def read_text_file(
@@ -308,8 +342,9 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
         start_line: Annotated[int, Field(ge=1)] = 1,
         line_count: Annotated[int, Field(ge=1, le=500)] = 200,
     ) -> dict:
-        """Read a range of lines from a UTF-8 or UTF-16 shared file up to 1 MiB."""
-        return read_shared_text(root, path, start_line, line_count)
+        """Read lines from a UTF-8 or UTF-16 file up to 1 MiB. Relative paths start in the shared folder."""
+        base, location, full_path = file_location(root, path, local_drives)
+        return read_shared_text(base, location, start_line, line_count, full_path=full_path)
 
     @server.tool(annotations=read_only)
     def list_devices() -> dict:
@@ -318,8 +353,11 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
 
     @server.tool(annotations=read_only)
     def who_am_i() -> dict:
-        """Show the local bridge and its configured shared folder."""
-        return {"service": "PC MCP Bridge", "connection": label, "shared_folder": str(root)}
+        """Show the local bridge, shared folder, and any enabled local drives."""
+        info = {"service": "PC MCP Bridge", "connection": label, "shared_folder": str(root)}
+        if local_drives:
+            info["local_drives"] = [str(drive) for drive in local_drives]
+        return info
 
     @server.tool(annotations=read_only)
     def get_usage_stats() -> dict:
@@ -332,7 +370,7 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
         folder: str = ".",
         timeout_seconds: Annotated[int, Field(ge=1, le=45)] = 20,
     ) -> dict:
-        """Run PowerShell on the host when the person at the PC approves the exact command."""
+        """Run PowerShell on the host subject to local permission rules."""
         command = command.replace("\r\n", "\n")
         if (
             not command.strip()
@@ -341,9 +379,10 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
             or any(char != "\n" and unicodedata.category(char)[0] in "CZ" and char != " " for char in command)
         ):
             raise ToolError("Use a visible command of at most 12 lines and 120 characters per line.")
-        cwd, info = path_in_shared(root, folder)
+        base, location, _ = file_location(root, folder, local_drives)
+        cwd, info = path_in_shared(base, location)
         if not stat.S_ISDIR(info.st_mode):
-            raise ToolError("Choose a working directory inside the shared folder.")
+            raise ToolError("Choose an accessible working directory.")
         if shell_lock.locked():
             raise ToolError("Another PowerShell request is active. Wait for it to finish.")
         async with shell_lock:
@@ -352,9 +391,9 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
                 f"Working folder: {cwd}\nTime limit: {timeout_seconds} seconds\n\n"
                 f"Command:\n{command}\n\nRun this exact command?"
             )
-            if not await request_approval(message):
+            if not await policy.authorize(identity(mode), "run_powershell", [cwd.resolve()], {"command": command}, message):
                 return {"status": "not_approved"}
-            cwd, info = path_in_shared(root, folder)
+            cwd, info = path_in_shared(base, location)
             if not stat.S_ISDIR(info.st_mode):
                 raise ToolError("The working directory changed before execution.")
             return await run_command(command, cwd, timeout_seconds)
@@ -406,8 +445,11 @@ def new_claude_key() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("init", "new-claude-key", "pair-gemini", "stdio", "claude"))
+    parser.add_argument("mode", choices=("init", "new-claude-key", "pair-gemini", "stdio", "claude",
+                                         "all-local-drives", "shared-folder-only"))
     parser.add_argument("--public-url", help="The HTTPS origin for Gemini OAuth, with no /mcp path")
+    parser.add_argument("--client", choices=("chatgpt", "local"), default="local")
+    parser.add_argument("--local-profile")
     args = parser.parse_args()
     if args.mode == "init":
         initialize()
@@ -416,13 +458,50 @@ def main() -> None:
     elif args.mode == "pair-gemini":
         enable_pairing(KEY_HASH.parent)
         print("One Gemini pairing enabled for five minutes. Approve the pairing prompt on this PC.")
+    elif args.mode in ("all-local-drives", "shared-folder-only"):
+        KEY_HASH.parent.mkdir(exist_ok=True)
+        get_entry_info(KEY_HASH.parent)
+        if args.mode == "all-local-drives":
+            try:
+                with ALL_DRIVES_FLAG.open("x", encoding="ascii") as handle:
+                    handle.write("Enabled by the PC owner.\n")
+            except FileExistsError:
+                get_entry_info(ALL_DRIVES_FLAG)
+            print("File tools can use absolute paths on local drives after the bridge servers restart.")
+        else:
+            ALL_DRIVES_FLAG.unlink(missing_ok=True)
+            print("File tools will use the shared folder after the bridge servers restart.")
     else:
         try:
             root = configured_shared_folder()
-        except (OSError, ValueError, ToolError) as error:
+            local_drives = configured_local_drives()
+        except (OSError, ValueError, ToolError, pywintypes.error) as error:
             parser.error(str(error))
+        os.environ.pop("CONTROL_PLANE_API_KEY", None)
+        rt.contain_worker()
+        role = "https" if args.mode == "claude" else args.client
+        if role == "local" and args.local_profile:
+            from permissions import digest
+            role = "local/" + digest(args.local_profile)[:16]
+        if (rt.STATE / "emergency").exists():
+            raise RuntimeError("Offline by owner request")
+        if role == "https":
+            locks.enter_context(rt.exclusive("https-worker"))
+        elif role.startswith("local"):
+            # A stdio transport cannot be shared between independent MCP clients.
+            for slot in range(8):
+                try:
+                    locks.enter_context(rt.exclusive(f"stdio-{slot}"))
+                    break
+                except RuntimeError:
+                    continue
+            else:
+                raise RuntimeError("Local MCP session limit reached")
+        rt.audit("worker_start", transport=role)
         if args.mode == "stdio":
-            create_server(root, "stdio", extended=True).run(transport="stdio", show_banner=False)
+            create_server(root, role, extended=True, local_drives=local_drives).run(
+                transport="stdio", show_banner=False,
+            )
         else:
             try:
                 key_hash = bytes.fromhex(KEY_HASH.read_text(encoding="ascii"))
@@ -437,11 +516,12 @@ def main() -> None:
                         or origin.query or origin.fragment or origin.username or origin.password):
                     parser.error("Use an HTTPS origin, such as https://machine.example.ts.net, with no /mcp path.")
                 auth = GeminiAuthorization(args.public_url.rstrip("/"), KEY_HASH.parent, key_hash, request_approval)
-            create_server(root, "claude", key_hash, extended=True, auth_provider=auth).run(
+            create_server(root, "claude", key_hash, extended=True, auth_provider=auth, local_drives=local_drives).run(
                 transport="http", host="127.0.0.1", port=PORT, path="/mcp",
-                stateless_http=True, json_response=True, show_banner=False,
+                stateless_http=True, json_response=True, show_banner=False, uvicorn_config={"access_log": False},
             )
 
 
 if __name__ == "__main__":
-    main()
+    with contextlib.ExitStack() as locks:
+        main()
