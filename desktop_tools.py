@@ -9,6 +9,7 @@ import time
 import psutil
 import win32api
 import win32con
+import win32file
 import win32job
 import win32event
 
@@ -46,6 +47,62 @@ WRITE_TOOLS = {
 }
 
 
+class LocalDrives:
+    """One worker's volume pins. Never replace a pin when a letter disappears."""
+    media = {win32con.DRIVE_FIXED, win32con.DRIVE_REMOVABLE}
+    startup_types = media | {win32con.DRIVE_CDROM, win32con.DRIVE_RAMDISK}
+
+    def __init__(self):
+        self.pins = self.snapshot(self.startup_types)
+        if not self.pins:
+            raise ValueError("Windows reported no identifiable local volumes.")
+        self.initial = self.current = tuple(self.pins)
+        self.lock = asyncio.Lock()
+        self.upstream = None
+        self.engine_roots = self.initial
+
+    @staticmethod
+    def volume(root, types):
+        try:
+            drive = str(root)
+            kind = win32file.GetDriveType(drive)
+            if kind in types:
+                guid = win32file.GetVolumeNameForVolumeMountPoint(drive)
+                serial = win32api.GetVolumeInformation(drive)[1]
+                if guid and serial:
+                    return kind, guid, serial
+        except (OSError, win32api.error):
+            pass  # Absent, inaccessible or unready media.
+        return None
+
+    @classmethod
+    def snapshot(cls, types):
+        return {Path(d): pin for d in win32api.GetLogicalDriveStrings().split("\0")
+                if d and (pin := cls.volume(d, types)) is not None}
+
+    def __iter__(self):
+        return iter(self.current)
+
+    def __contains__(self, root):
+        return root in self.current and self.volume(root, self.startup_types) == self.pins[root]
+
+    async def refresh(self):
+        async with self.lock:
+            seen = await asyncio.to_thread(self.snapshot, self.startup_types)
+            for root, pin in seen.items():
+                if pin[0] in self.media:
+                    self.pins.setdefault(root, pin)
+            self.current = tuple(root for root, pin in seen.items() if self.pins.get(root) == pin)
+            if not self.current:
+                raise ToolError("No verified local drives are available.")
+            if self.upstream and self.current != self.engine_roots:
+                # Empty means unrestricted upstream. Only send a verified nonempty list.
+                self.engine_roots = None
+                await self.upstream.call_tool("set_config_value", {
+                    "key": "allowedDirectories", "value": list(map(str, self.current))})
+                self.engine_roots = self.current
+
+
 def absolute_drive_root(path, local_drives):
     root = Path(path.anchor)
     if root not in local_drives:
@@ -79,6 +136,8 @@ class DesktopToolPolicy(Middleware):
                 raise ToolError("The path must stay inside the shared folder.") from None
         if path.anchor:
             raise ToolError("Use a local path inside the shared folder.")
+        if isinstance(self.local_drives, LocalDrives) and base == self.root:
+            absolute_drive_root(base, self.local_drives)
         current = base
         missing = False
         try:
@@ -214,6 +273,10 @@ class DesktopToolPolicy(Middleware):
             raise ToolError("Disconnected by the PC owner.")
         decision = policy.decide(client, name, paths, args, message is not None, time.time(),
                                  self.owned(client, args.get("pid")) if name in {"kill_process", "force_terminate"} else False)
+        # A saved path rule cannot identify media absent at worker startup.
+        if (decision == "auto" and isinstance(self.local_drives, LocalDrives) and name in FILE_PATHS
+                and any(Path(p.anchor) not in self.local_drives.initial for p in paths)):
+            decision = "deny" if policy.active(time.time()) == "unattended" else "prompt"
         if decision == "prompt":
             if self.approval_lock.locked():
                 raise ToolError("Another action is waiting for local approval.")
@@ -249,6 +312,9 @@ class DesktopToolPolicy(Middleware):
     async def dispatch(self, context, call_next, client, name):
         if name == "run_powershell":  # Validated in the typed handler.
             return await call_next(context)
+        if isinstance(self.local_drives, LocalDrives) and (name in FILE_PATHS or name in {
+                "who_am_i", "read_multiple_files", "list_files", "find_files", "read_text_file", "git_inspect"}):
+            await self.local_drives.refresh()
         arguments = self.normalize(name, context.message.arguments or {})
         paths = [Path(arguments[key]).resolve() for key in FILE_PATHS.get(name, {}) if key in arguments]
         if name in {"list_files", "find_files", "git_inspect", "read_text_file"}:
@@ -314,6 +380,8 @@ def desktop_lifespan(project, root, environment, local_drives=()):
             upstream = Client(transport, timeout=25, mode="legacy", log_handler=discard_upstream_log)
             try:
                 async with upstream:
+                    if isinstance(local_drives, LocalDrives):
+                        local_drives.upstream = upstream
                     advertised = await upstream.list_tools()
                     for description in advertised:
                         if description.name in CORE_TOOLS:

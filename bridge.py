@@ -50,7 +50,6 @@ import pyperclip
 import pywintypes
 import win32api
 import win32con
-import win32file
 import win32job
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -63,23 +62,18 @@ import runtime as rt
 from runtime import clean_subprocess_environment
 from permissions import identity, protected
 from diagnostics import register
-from desktop_tools import DesktopToolPolicy, absolute_drive_root, desktop_lifespan
+from desktop_tools import DesktopToolPolicy, LocalDrives, absolute_drive_root, desktop_lifespan
 from gemini_auth import GeminiAuthorization, enable_pairing
 
 
 ALL_DRIVES_FLAG = KEY_HASH.with_name("all-local-drives.enabled")
 
 
-def configured_local_drives() -> tuple[Path, ...]:
+def configured_local_drives() -> LocalDrives | tuple:
     if not ALL_DRIVES_FLAG.exists():
         return ()
     get_entry_info(ALL_DRIVES_FLAG)
-    local_types = {win32con.DRIVE_FIXED, win32con.DRIVE_REMOVABLE, win32con.DRIVE_CDROM, win32con.DRIVE_RAMDISK}
-    roots = tuple(Path(drive) for drive in win32api.GetLogicalDriveStrings().split("\0")
-                  if drive and win32file.GetDriveType(drive) in local_types)
-    if not roots:
-        raise ValueError("Windows reported no local drives.")
-    return roots
+    return LocalDrives()
 
 
 class ClaudeKeyVerifier(TokenVerifier):
@@ -132,8 +126,10 @@ def path_in_shared(root: Path, relative_path: str) -> tuple[Path, os.stat_result
     return path, info
 
 
-def file_location(root: Path, location: str, local_drives: tuple[Path, ...]) -> tuple[Path, str, bool]:
+def file_location(root: Path, location: str, local_drives: LocalDrives | tuple) -> tuple[Path, str, bool]:
     path = Path(location)
+    if isinstance(local_drives, LocalDrives) and not path.is_absolute():
+        absolute_drive_root(root, local_drives)
     if local_drives and path.is_absolute():
         drive = absolute_drive_root(path, local_drives)
         return drive, path.relative_to(drive).as_posix(), True
@@ -301,7 +297,7 @@ async def run_command(command: str, cwd: Path, timeout: int) -> dict:
 
 
 def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, extended: bool = False,
-                  auth_provider=None, local_drives: tuple[Path, ...] = ()) -> FastMCP:
+                  auth_provider=None, local_drives: LocalDrives | tuple = ()) -> FastMCP:
     if mode == "claude" and not key_hash:
         raise ValueError("The HTTP server requires a connector key.")
     label = "Claude / HTTPS" if mode == "claude" else "Local MCP connection"
@@ -380,6 +376,8 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
         ):
             raise ToolError("Use a visible command of at most 12 lines and 120 characters per line.")
         base, location, _ = file_location(root, folder, local_drives)
+        if isinstance(local_drives, LocalDrives) and Path(base.anchor) not in local_drives.initial:
+            raise ToolError("New drives are available to file tools only.")
         cwd, info = path_in_shared(base, location)
         if not stat.S_ISDIR(info.st_mode):
             raise ToolError("Choose an accessible working directory.")
@@ -393,6 +391,8 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
             )
             if not await policy.authorize(identity(mode), "run_powershell", [cwd.resolve()], {"command": command}, message):
                 return {"status": "not_approved"}
+            if isinstance(local_drives, LocalDrives):
+                absolute_drive_root(base, local_drives)
             cwd, info = path_in_shared(base, location)
             if not stat.S_ISDIR(info.st_mode):
                 raise ToolError("The working directory changed before execution.")
