@@ -4,6 +4,33 @@ Run these commands locally from the **installed** project in your signed-in Wind
 
 ## Daily use
 
+### Temporary folder grants
+
+Use this option for a job that should run without Windows clicks. Start in scoped mode and check the exact client in `bridge_status`. Choose a real project directory within the worker's existing file scope on the bridge volume. Use a separate grant for each project. All sessions using the same connector identity share its grants.
+
+Run these commands in the installed directory as the local owner. This example assumes an existing project named Demo under the shared folder.
+
+```powershell
+$root = (Resolve-Path -LiteralPath .\shared\Demo).Path
+.\Manage.ps1 folder-grant claude $root --tree output --tree staging --file README.md --new .zip --new .jpg --minutes 1440
+.\Manage.ps1 folders
+```
+
+Repeat `--tree` for writable top-level directories, `--file` for exact top-level files and `--new` for new root files with those extensions. Other destinations under the root are blocked. Moves and PDF writes touching this project are refused. File tools never remove a project file. Other clients retain their existing rules. Shell commands, process control and configuration changes receive no automatic approval from this grant. Approved code can still act with the owner's Windows rights.
+
+Use `.\Manage.ps1 folder-revoke ID` with the ID printed above to end just that grant. Each grant expires after 1–1440 minutes. While its record remains, an expired or paused grant refuses project writes. Revocation removes the record and restores ordinary policy, including any pre-existing rules. Check those rules before granting access. `.\Manage.ps1 manual` pauses automation globally and `.\Manage.ps1 emergency` disconnects workers. No MCP tool manages grants. Keep `private\control\folders.dpapi` private and separate from ordinary policy exports. Never restore expired or revoked grants from a backup.
+
+**Instructions for a connected agent**
+
+1. Check `bridge_status.folder_grants` for your client. Use absolute Windows paths within one project. Relative paths still start in the shared folder. Refresh the app's tool list if necessary.
+2. Call `hash_tree(folder)` or `hash_zip(zip)` for relative paths, sizes in bytes and hexadecimal SHA-256 values. Pass the returned `next_offset` as `offset` until null. Pages default to 50 entries, maximum 100. ZIPs stream without extraction. Each call reads the current files.
+3. Create parent directories first with `create_directory`. Use `write_file` for UTF-8 text and `edit_block` for exact text replacements. Include `expected_sha256` for every existing destination, including appends. Existing root files allowed only by extension cannot be overwritten. Use `write_binary` for non-text formats.
+4. For `write_binary(path, base64, offset, final_sha256)`, start at byte offset zero and continue at `next_offset`. Each chunk is independently base64 encoded, up to 4 MiB encoded. Omit `final_sha256` until the last chunk. Supply the full file digest then. For an existing destination send `expected_sha256` with every chunk. Offset zero restarts private staging. Only a verified file is published.
+5. Use `copy_file(from, to)` to create a separate backup. Compare `source_sha256` and `destination_sha256`. Use `build_zip(source_zip, changes, new_zip)` with a map such as `{"images/card.jpg":"C:\\Work\\Demo\\output\\card.jpg"}`. Use forward slashes for member names. Both tools require an unused destination.
+6. Verify the new file, then call `replace_file(path, with, expected_sha256, backup)`. The existing target and separate backup must both match the supplied digest. The source and backup remain intact.
+
+The bridge stages writes privately and checks the grant again before publication. The local journal in `private\control\folder-writes.jsonl` records pending and committed changes with Unix time, client, tool, destination and before/after hashes. Missing files and directories have null digests. A pending row without a commit needs local verification. Partial uploads remain private. Limits include 512 MiB for copies, uploads and expanded ZIP data, 20,000 files or members per listing and 16 MiB for text edits. Use one operation at a time per grant. An external provider may still ask for consent.
+
 ### Project, document and download grants
 
 The owner's exact `Projects` folder can contain this installation. An explicit file

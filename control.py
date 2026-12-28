@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runtime as rt
 from credentials import enroll
 from permissions import Settings, MODES, COMMANDS, digest
+import folder_grants
 
 TASK = "PC MCP Bridge - Owner"
 
@@ -66,6 +67,7 @@ def overview(settings):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    folder_grants.configure(commands)
     for action in ("enroll", "status", "dashboard", "rules", "manual", "emergency", "resume", "events",
                    "warnings", "calls", "hash-command"):
         commands.add_parser(action)
@@ -91,7 +93,9 @@ def main():
     args = parser.parse_args()
     action = args.action
     settings = Settings()
-    if action in ("start", "stop", "restart"):
+    if action in ("folder-grant", "folder-revoke", "folders"):
+        folder_grants.manage(args, settings)
+    elif action in ("start", "stop", "restart"):
         services(action, args.service)
         print("Requested", action, args.service)
     elif action == "enroll":

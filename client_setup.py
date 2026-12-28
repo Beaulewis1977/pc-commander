@@ -36,7 +36,8 @@ async def check(config, profile):
     async with asyncio.timeout(60), Client(transport) as client:
         tools = {tool.name for tool in await client.list_tools()}
         required = {"bridge_status", "who_am_i", "list_directory", "read_text_file",
-                    "create_directory", "edit_block", "write_file", "move_file", "run_powershell"}
+                    "create_directory", "edit_block", "write_file", "move_file", "run_powershell",
+                    "hash_tree", "hash_zip", "copy_file", "write_binary", "build_zip", "replace_file"}
         if not required.issubset(tools):
             raise RuntimeError("Incomplete tool catalog. Check Node.js and the pinned dependencies.")
         state = (await client.call_tool("bridge_status", {})).data
@@ -69,7 +70,8 @@ def main():
         private = ROOT / "private"
         if ((private / "all-local-drives.enabled").exists()
                 or any((private / "control" / name).exists() for name in
-                       ("policy.dpapi", "policy.projects.dpapi", "connectors.dpapi", "scheduled", "emergency"))):
+                       ("policy.dpapi", "policy.projects.dpapi", "folders.dpapi", "connectors.dpapi",
+                        "scheduled", "emergency"))):
             parser.error("Use --check only on a fresh installation. Existing settings have been preserved.")
         if Path(sys.executable) != Path(config["command"]):
             parser.error("Use the installed .venv Python interpreter.")

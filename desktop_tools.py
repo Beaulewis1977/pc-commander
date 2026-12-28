@@ -13,6 +13,8 @@ import win32job
 import win32event
 
 import runtime as rt
+import folder_grants
+import folder_tools
 from permissions import Settings, identity, protected
 import tempfile
 import unicodedata
@@ -22,6 +24,7 @@ from pathlib import Path, PureWindowsPath
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers.proxy import ProxyTool
 from win32com.shell import shell, shellcon
@@ -152,7 +155,9 @@ class DesktopToolPolicy(Middleware):
         if name in WRITE_TOOLS:
             for key in FILE_PATHS.get(name, {}):
                 if key in args:
-                    protected(args[key], True, name == "move_file")
+                    real = protected(args[key], True, name == "move_file")
+                    if real != Path(args[key]):
+                        raise ToolError("Use long paths without aliases.")
         return args
 
     def approval_message(self, name, args):
@@ -214,6 +219,10 @@ class DesktopToolPolicy(Middleware):
             raise ToolError("Disconnected by the PC owner.")
         decision = policy.decide(client, name, paths, args, message is not None, time.time(),
                                  self.owned(client, args.get("pid")) if name in {"kill_process", "force_terminate"} else False)
+        if (decision == "auto" and name in {"run_powershell", "start_process", "interact_with_process",
+                                            "kill_process", "force_terminate", "set_config_value"}
+                and any(g.active(time.time()) for g in folder_grants.load(client))):
+            decision = "prompt" if policy.active(time.time()) == "scoped" else "deny"
         if decision == "prompt":
             if self.approval_lock.locked():
                 raise ToolError("Another action is waiting for local approval.")
@@ -231,7 +240,7 @@ class DesktopToolPolicy(Middleware):
         client = identity(self.mode)
         name = context.message.name
         from diagnostics import READ_TOOLS
-        if name not in CORE_TOOLS | READ_TOOLS | {"run_powershell"}:
+        if name not in CORE_TOOLS | READ_TOOLS | folder_tools.NATIVE.keys() | {"run_powershell"}:
             raise ToolError("Unknown bridge tool.")
         if self.active >= 12:
             raise ToolError("Bridge is busy. Retry later.")
@@ -247,10 +256,19 @@ class DesktopToolPolicy(Middleware):
             self.active -= 1
 
     async def dispatch(self, context, call_next, client, name):
-        if name == "run_powershell":  # Validated in the typed handler.
+        if name == "run_powershell" or name in folder_tools.NATIVE:  # Validated in the typed handler.
             return await call_next(context)
         arguments = self.normalize(name, context.message.arguments or {})
         paths = [Path(arguments[key]).resolve() for key in FILE_PATHS.get(name, {}) if key in arguments]
+        if name in WRITE_TOOLS and paths:
+            for grant in folder_grants.load(client):
+                if any(p.is_relative_to(grant.root) or
+                       (name == "move_file" and Path(grant.root).is_relative_to(p)) for p in paths):
+                    if name not in folder_tools.EXISTING:
+                        raise ToolError("This operation is not available in the granted folder.")
+                    return await folder_tools.execute(self, client, name, arguments)
+            if "expected_sha256" in arguments:
+                raise ToolError("Hash-checked writes require a folder grant.")
         if name in {"list_files", "find_files", "git_inspect", "read_text_file"}:
             key = "path" if name == "read_text_file" else "folder"
             paths = [Path(self.safe_path(arguments.get(key, "."))).resolve()]
@@ -269,6 +287,14 @@ class DesktopToolPolicy(Middleware):
             raise ToolError("The Windows user declined the action, policy denied it or approval timed out.")
         if message:
             arguments = self.normalize(name, arguments)
+        if name == "move_file":
+            # The upstream implementation can replace a destination or copy then
+            # delete across volumes. Windows rename is a single no-clobber move.
+            try:
+                os.rename(arguments["source"], arguments["destination"])
+            except OSError:
+                raise ToolError("Choose an unused destination on the same volume.") from None
+            return ToolResult(content="Moved without overwriting.")
         message = context.message.model_copy(update={"arguments": arguments})
         started = time.time()
         result = await call_next(context.copy(message=message))
@@ -319,6 +345,11 @@ def desktop_lifespan(project, root, environment, local_drives=()):
                         if description.name in CORE_TOOLS:
                             # The bridge presents standard MCP tools without the vendor's companion UI.
                             item = description.model_copy(update={"meta": None})
+                            if item.name in ("write_file", "edit_block"):
+                                item.input_schema["properties"]["expected_sha256"] = {
+                                    "type": "string", "pattern": "^[a-fA-F0-9]{64}$",
+                                    "description": "Required for existing files under a temporary folder grant."}
+                                item.description += " In a folder grant use exact UTF-8 text and supply expected_sha256 for existing files."
                             server.add_tool(ProxyTool.from_mcp_tool(lambda: upstream, item))
                     async def heartbeat():
                         failures = 0

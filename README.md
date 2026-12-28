@@ -1,6 +1,6 @@
 # PC Commander for Windows
 
-Give your AI apps a connection to files, PowerShell and system diagnostics on your own Windows PC. **PC MCP Bridge** runs locally and exposes 37 Model Context Protocol (MCP) tools. Start with a shared folder and a Windows confirmation dialog for writes and commands. Add providers and optional automation as you need them.
+Give your AI apps a connection to files, PowerShell and system diagnostics on your own Windows PC. **PC MCP Bridge** runs locally and exposes 43 Model Context Protocol (MCP) tools. Start with a shared folder and a Windows confirmation dialog for writes and commands. Add providers and optional automation as you need them.
 
 [Connect your apps](PROVIDERS.md) · [Permissions and monitoring](OPERATIONS.md) · [Upgrade or roll back](MIGRATION.md) · [Instructions for setup agents](AGENTS.md)
 
@@ -29,7 +29,7 @@ if ($LASTEXITCODE) { throw 'Setup failed' }
 
 If you downloaded a ZIP, extract it to a permanent local folder, open PowerShell there and run the last three lines. Review downloaded scripts before unblocking individual files. Keep the installation out of synced folders. Setup uses the lockfiles, creates `shared\bridge-test.txt` if missing and leaves all connectors, drive expansion, startup and automatic grants off on a fresh installation.
 
-**Expected result** — `Standalone stdio OK | 37 tools`, a local profile ID, `manual` and `shared fixture OK`. The check starts and closes a temporary local worker. It does not configure an application. Run all subsequent commands from the installation folder.
+**Expected result** — `Standalone stdio OK | 43 tools`, a local profile ID, `manual` and `shared fixture OK`. The check starts and closes a temporary local worker. It does not configure an application. Run all subsequent commands from the installation folder.
 
 ## Choose your providers
 
@@ -58,6 +58,7 @@ Merge only the new server entry. Then ask **each app**, in its own chat, to use 
 | Browse and search | `list_files`, `find_files`, `list_directory`, `start_search`, `get_more_search_results`, `list_searches`, `stop_search` |
 | Read files and metadata | `read_text_file`, `read_file`, `read_multiple_files`, `get_file_info` |
 | Create, edit and organize | `create_directory`, `write_file`, `edit_block`, `move_file`, `write_pdf` |
+| [Temporary project access](OPERATIONS.md#temporary-folder-grants) | `hash_tree`, `hash_zip`, `copy_file`, `write_binary`, `build_zip`, `replace_file` |
 | Run PowerShell and work with terminal sessions | `run_powershell`, `start_process`, `read_process_output`, `interact_with_process`, `list_sessions`, `list_processes`, `force_terminate`, `kill_process` |
 | Inspect configuration and usage | `get_config`, `set_config_value`, `get_recent_tool_calls`, `list_devices`, `who_am_i`, `get_usage_stats` |
 | Diagnose the PC and bridge | `bridge_status`, `system_health`, `process_tree`, `resource_history`, `watchdog_status`, `bridge_events`, `git_inspect` |
@@ -74,6 +75,8 @@ The bridge combines native Windows tools with the pinned [Desktop Commander engi
 | Unattended | Require **both** a trusted client and a matching grant. Otherwise deny without prompting. |
 
 Explicit denies win. Ordinary reads remain available inside the configured boundary unless denied. Trust alone gives no write permission. A provider's own approval controls are independent. `bridge_status` shows the current mode, not a guarantee that an individual path or tool is allowed.
+
+For a single project job in scoped mode, [issue a temporary folder grant](OPERATIONS.md#temporary-folder-grants). The owner picks one client, writable names and an expiry up to 24 hours away. Matching file calls run without Windows prompts. Existing files require their current SHA-256.
 
 **Example for the owner** — on a fresh installation, allow ChatGPT to create folders, write, append, edit and move items in one disposable folder for 15 minutes. Changing mode affects the whole bridge. Review existing rules and trust before using this on a configured PC.
 

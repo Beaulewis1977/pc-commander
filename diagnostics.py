@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastmcp.exceptions import ToolError
 import runtime as rt
+import folder_grants
 from permissions import MODES, identity, protected
 
 READ_TOOLS = {"list_files", "find_files", "read_text_file", "list_devices", "who_am_i", "get_usage_stats",
@@ -21,10 +22,17 @@ def snapshot():
 def register(server, policy, annotations):
     @server.tool(annotations=annotations)
     def bridge_status() -> dict:
-        """Connector readiness, last client activity, heartbeat and effective permission mode."""
+        """Connector readiness, client identity, mode and this client's active folder grants (Unix expiry)."""
         settings = policy.settings.get()
-        return {**rt.status(), "client": identity(policy.mode), "modes": list(MODES),
-                "mode": settings.active(time.time()), "expires": settings.expires,
+        client = identity(policy.mode)
+        now = time.time()
+        status = rt.status()
+        grants = []
+        if settings.active(now) == "scoped" and not policy.settings.invalid and not status["disconnected"]:
+            grants = [g.model_dump(include={"root", "trees", "files", "new_extensions", "expires"})
+                      for g in folder_grants.load(client) if g.active(now)]
+        return {**status, "client": client, "modes": list(MODES), "folder_grants": grants,
+                "mode": settings.active(now), "expires": settings.expires,
                 "invalid_update": policy.settings.invalid}
 
     @server.tool(annotations=annotations)

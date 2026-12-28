@@ -60,6 +60,7 @@ from pydantic import Field
 
 sys.path.insert(0, str(PROJECT))
 import runtime as rt
+import folder_tools
 from runtime import clean_subprocess_environment
 from permissions import identity, protected
 from diagnostics import register
@@ -323,6 +324,7 @@ def create_server(root: Path, mode: str, key_hash: bytes | None = None, *, exten
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
     register(server, policy, read_only)
+    folder_tools.register(server, policy, read_only)
 
     @server.tool(annotations=read_only)
     def list_files(folder: str = ".") -> dict:
