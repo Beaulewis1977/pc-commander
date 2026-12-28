@@ -29,7 +29,9 @@ Use `.\Manage.ps1 folder-revoke ID` with the ID printed above to end just that g
 5. Use `copy_file(from, to)` to create a separate backup. Compare `source_sha256` and `destination_sha256`. Use `build_zip(source_zip, changes, new_zip)` with a map such as `{"images/card.jpg":"C:\\Work\\Demo\\output\\card.jpg"}`. Use forward slashes for member names. Both tools require an unused destination.
 6. Verify the new file, then call `replace_file(path, with, expected_sha256, backup)`. The existing target and separate backup must both match the supplied digest. The source and backup remain intact.
 
-The bridge stages writes privately and checks the grant again before publication. The local journal in `private\control\folder-writes.jsonl` records pending and committed changes with Unix time, client, tool, destination and before/after hashes. Missing files and directories have null digests. A pending row without a commit needs local verification. Partial uploads remain private. Limits include 512 MiB for copies, uploads and expanded ZIP data, 20,000 files or members per listing and 16 MiB for text edits. Use one operation at a time per grant. An external provider may still ask for consent.
+You can run multiple `hash_tree` and `hash_zip` calls together on the same grant. Writes require exclusive access to that grant. If a read and a write or two writes overlap, the waiting call retries for up to five seconds. If the grant is still busy, retry after the other operation finishes. Send binary chunks in order.
+
+The bridge stages writes privately and checks the grant again before publication. The local journal in `private\control\folder-writes.jsonl` records pending and committed changes with Unix time, client, tool, destination and before/after hashes. Missing files and directories have null digests. A pending row without a commit needs local verification. Partial uploads remain private. Limits include 512 MiB for copies, uploads and expanded ZIP data, 20,000 files or members per listing and 16 MiB for text edits. An external provider may still ask for consent.
 
 ### Project, document and download grants
 

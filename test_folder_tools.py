@@ -1,5 +1,6 @@
 """End-to-end authenticated HTTPS handler with disposable owner state and files."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -7,12 +8,14 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile
 
 from starlette.testclient import TestClient
+from fastmcp.exceptions import ToolError
 
 import bridge
 import control
@@ -219,6 +222,64 @@ class FolderTests(unittest.TestCase):
         with patch.object(bridge, "request_approval", AsyncMock(return_value=True)):
             self.call("move_file", True, source=source, destination=dest)
         self.assertEqual((source.read_bytes(), dest.read_bytes()), (b"a", b"b"))
+
+    def test_parallel_hashes_same_grant(self):
+        archive = self.root / "sample.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("entry", b"sample")
+        digest = folder_tools.archives.digest
+        entered, release = Event(), Event()
+
+        def hold_first(stream):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(15))
+            return digest(stream)
+
+        # Hold one ZIP reader open while both kinds of reader hash the same file.
+        with patch.object(folder_tools.archives, "digest", hold_first), ThreadPoolExecutor(6) as pool:
+            first = pool.submit(self.call, "hash_zip", zip=archive)
+            try:
+                self.assertTrue(entered.wait(5))
+                trees = [pool.submit(self.call, "hash_tree", folder=self.root) for _ in range(3)]
+                zips = [pool.submit(self.call, "hash_zip", zip=archive) for _ in range(2)]
+                for job in trees:
+                    self.assertEqual(job.result(timeout=5)["entries"][0]["sha256"], sha(archive.read_bytes()))
+                for job in zips:
+                    self.assertEqual(job.result(timeout=5)["entries"][0]["sha256"], sha(b"sample"))
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=5)["entries"][0]["sha256"], sha(b"sample"))
+        self.prompt.assert_not_awaited()
+
+    def test_hash_locks_exclude_writers(self):
+        lock = folder_tools.grant_lock
+        with lock(self.grant.id, reader=True), lock(self.grant.id, reader=True):
+            with self.assertRaisesRegex(ToolError, "Retry shortly"):
+                with lock(self.grant.id, reader=False, timeout=0):
+                    self.fail("Writer entered while hashes were active")
+        with lock(self.grant.id, reader=False):
+            for reader in (True, False):
+                with self.assertRaisesRegex(ToolError, "Retry shortly"):
+                    with lock(self.grant.id, reader=reader, timeout=0):
+                        self.fail("Concurrent access during a write")
+        self.call("write_file", path=self.root / "README.md", content="released")
+
+    def test_queued_hash_rechecks_revocation(self):
+        lock = folder_tools.grant_lock
+        queued = Event()
+
+        def observed_lock(*args, **kwargs):
+            queued.set()
+            return lock(*args, **kwargs)
+
+        with ThreadPoolExecutor(1) as pool, patch.object(folder_tools, "grant_lock", observed_lock):
+            with lock(self.grant.id, reader=False):
+                pending = pool.submit(self.call, "hash_tree", True, folder=self.root)
+                self.assertTrue(queued.wait(5))
+                self.owner("folder-revoke", self.grant.id)
+            pending.result(timeout=3)
+        self.prompt.assert_not_awaited()
 
     def test_large_zip(self):
         source = self.root / "old.zip"

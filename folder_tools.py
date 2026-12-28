@@ -21,6 +21,7 @@ from pydantic import Field, ValidationError
 import pywintypes
 import win32con
 import win32file
+import winerror
 
 import folder_archives as archives
 from folder_grants import component, load
@@ -131,6 +132,30 @@ async def execute(policy, client, name, arguments):
 
 
 @contextmanager
+def grant_lock(grant_id, *, reader, timeout=5):
+    # Windows enforces the sharing mode across threads and worker processes.
+    # Keep the existing lock file so older workers opening it for write also conflict.
+    path = rt.STATE / f"file-{grant_id}.lock"
+    share = win32con.FILE_SHARE_READ if reader else 0
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock = win32file.CreateFile(str(path), win32con.GENERIC_READ, share, None,
+                                        win32con.OPEN_ALWAYS, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None)
+            break
+        except pywintypes.error as exc:
+            if exc.winerror != winerror.ERROR_SHARING_VIOLATION:
+                raise
+            if time.monotonic() >= deadline:
+                raise ToolError("Another file operation is using this grant. Retry shortly.") from None
+            time.sleep(0.025)
+    try:
+        yield
+    finally:
+        lock.Close()
+
+
+@contextmanager
 def handle(path, directory=False, replacing=False):
     # Pin directory names against rename/deletion. Reject reparse points on the opened
     # object too. Data handles deny writers. Only the replacement target shares delete.
@@ -205,7 +230,11 @@ class Request:
         self.root = Path(self.grant.root)
         self.path = path = self.root / path.relative_to(self.root)
         self.validate()
-        with rt.exclusive("file-" + self.grant.id), ExitStack() as stack:
+        with grant_lock(self.grant.id, reader=isinstance(a, (Tree, Zip))), ExitStack() as stack:
+            # A conflicting operation may have delayed us past expiry or revocation.
+            self.validate()
+            if self.grant not in load(self.client):
+                raise ToolError("Grant changed while waiting for file access.")
             self.stack = stack
             self.pinned = set()
             self.pin(self.root)
